@@ -3,6 +3,9 @@
 namespace App\Http\Controllers;
 
 use App\Models\Usuario;
+use App\Models\Mesa;
+use App\Models\Pedido;
+use App\Models\Reserva;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Session;
@@ -32,7 +35,7 @@ class LoginController extends Controller
             'contrasena' => 'required',
         ]);
 
-        $usuario = Usuario::with('rol')->where('usuario', $request->usuario)->first();
+        $usuario = Usuario::with('rol')->where('usuario', trim($request->usuario))->first();
 
         // El usuario no existe
         if (! $usuario) {
@@ -81,12 +84,73 @@ class LoginController extends Controller
     /**
      * Página de inicio según el rol.
      */
-    public function inicio()
+        public function inicio()
     {
         if (! session('id_usuario')) {
             return redirect()->route('login');
         }
-        return view('inicio');
+
+        // Datos del panel, solo para el administrador
+        $datos = [];
+        if (session('rol') === 'ADMINISTRADOR') {
+            $mesas = Mesa::where('activa', true);
+
+            $datos = [
+                'mesasDisponibles' => (clone $mesas)->where('estado', 'DISPONIBLE')->count(),
+                'mesasOcupadas'    => (clone $mesas)->where('estado', 'OCUPADA')->count(),
+                'mesasReservadas'  => (clone $mesas)->where('estado', 'RESERVADA')->count(),
+                'pedidosEnCurso'   => Pedido::whereIn('estado', Mesa::ESTADOS_EN_CURSO)->count(),
+                'usuariosActivos'  => Usuario::where('activo', true)->count(),
+            ];
+        }
+
+        // Datos del panel del mesero
+        if (session('rol') === 'MESERO') {
+            $mesas = Mesa::where('activa', true);
+
+            $datos = [
+                'mesasDisponibles' => (clone $mesas)->where('estado', 'DISPONIBLE')->count(),
+                'mesasOcupadas'    => (clone $mesas)->where('estado', 'OCUPADA')->count(),
+                'mesasReservadas'  => (clone $mesas)->where('estado', 'RESERVADA')->count(),
+                // Pedidos que tomó este mesero y que todavía no se han entregado
+                'misPedidosActivos' => Pedido::where('id_usuario', session('id_usuario'))
+                    ->whereIn('estado', Mesa::ESTADOS_EN_CURSO)
+                    ->whereNull('id_pago')
+                    ->count(),
+                // Pedidos que la cocina ya terminó y esperan ser llevados a la mesa
+                'pedidosListos' => Pedido::with('mesa')
+                    ->where('estado', 'LISTO')
+                    ->whereNull('id_pago')
+                    ->orderBy('fecha_hora')
+                    ->get(),
+                // Reservas de hoy que siguen activas
+                'reservasHoy' => Reserva::with('mesa')
+                    ->where('estado', 'ACTIVA')
+                    ->whereDate('fecha', today())
+                    ->orderBy('hora')
+                    ->get(),
+            ];
+        }
+
+        // Datos del panel del cocinero
+        if (session('rol') === 'COCINERO') {
+            $enCocina = Pedido::whereNull('id_pago');
+
+            $datos = [
+                'pedidosPendientes'   => (clone $enCocina)->where('estado', 'PENDIENTE')->count(),
+                'pedidosPreparacion'  => (clone $enCocina)->where('estado', 'EN_PREPARACION')->count(),
+                'pedidosListos'       => (clone $enCocina)->where('estado', 'LISTO')->count(),
+                // Próximos pedidos por preparar, del más viejo al más nuevo
+                'proximosPedidos' => Pedido::with(['mesa', 'detalles'])
+                    ->whereIn('estado', ['PENDIENTE', 'EN_PREPARACION'])
+                    ->whereNull('id_pago')
+                    ->orderBy('fecha_hora')
+                    ->limit(5)
+                    ->get(),
+            ];
+        }
+
+        return view('inicio', $datos);
     }
 
     /**
